@@ -225,3 +225,7 @@ payment-service/payment-service/  payments with row locks
 notification/notification/  guest notifications (consumer only)
 docs/DEFENSE_RU.md          defense notes (Russian)
 ```
+
+## Team
+- Ongarbay Temirlan (GitHub: Tima-bot228)
+-  Yeraly Zhunisbek (GitHub: yeralyzhunisbek)
