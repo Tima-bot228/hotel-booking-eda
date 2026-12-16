@@ -1,0 +1,18 @@
+﻿<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+    <groupId>com.hotel</groupId>
+    <artifactId>hotel-booking-eda</artifactId>
+    <version>0.0.1-SNAPSHOT</version>
+    <packaging>pom</packaging>
+    <name>hotel-booking-eda</name>
+
+    <modules>
+        <module>booking-service</module>
+        <module>payment-service/payment-service</module>
+        <module>room-service/room-service</module>
+        <module>notification/notification</module>
+    </modules>
+</project>

@@ -1,0 +1,241 @@
+# Hotel Booking — event-driven microservices
+#
+#   docker compose up -d                       -> only infrastructure (run the 4 services from IntelliJ)
+#   docker compose --profile apps up -d --build -> infrastructure + all 4 services in containers
+#
+# Ports on the host:
+#   8080 booking-service (+ UI)   8081 payment   8082 room   8083 notification
+#   9092/9094/9096 Kafka brokers  8090 Kafka UI   5050 pgAdmin
+#   5433 booking-db PRIMARY  5437 booking-db REPLICA  5434 payment-db  5435 room-db  5436 notification-db
+
+x-kafka-common: &kafka-common
+  image: apache/kafka:3.9.0
+  restart: unless-stopped
+  healthcheck:
+    test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:19092 > /dev/null 2>&1"]
+    interval: 10s
+    timeout: 10s
+    retries: 12
+
+x-kafka-env: &kafka-env
+  CLUSTER_ID: "MkU3OEVBNTcwNTJENDM2Qk"
+  KAFKA_PROCESS_ROLES: broker,controller
+  KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+  KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+  KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT
+  # Raft quorum of 3 controllers: the cluster survives the loss of 1 node
+  KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka-1:9093,2@kafka-2:9093,3@kafka-3:9093
+  # Replication: every partition is stored on 3 brokers, a write needs 2 in-sync copies (acks=all)
+  KAFKA_DEFAULT_REPLICATION_FACTOR: 3
+  KAFKA_MIN_INSYNC_REPLICAS: 2
+  KAFKA_NUM_PARTITIONS: 3
+  KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 3
+  KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 3
+  KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 2
+  KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+  KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+  KAFKA_HEAP_OPTS: "-Xmx512m -Xms256m"
+  KAFKA_LOG_DIRS: /tmp/kraft-combined-logs
+
+x-pg-healthcheck: &pg-healthcheck
+  interval: 5s
+  timeout: 5s
+  retries: 20
+
+services:
+  # ------------------------------------------------------------------ Kafka (3 brokers, KRaft)
+  kafka-1:
+    <<: *kafka-common
+    container_name: kafka-1
+    ports: ["9092:9092"]
+    environment:
+      <<: *kafka-env
+      KAFKA_NODE_ID: 1
+      KAFKA_LISTENERS: INTERNAL://:19092,EXTERNAL://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka-1:19092,EXTERNAL://localhost:9092
+
+  kafka-2:
+    <<: *kafka-common
+    container_name: kafka-2
+    ports: ["9094:9094"]
+    environment:
+      <<: *kafka-env
+      KAFKA_NODE_ID: 2
+      KAFKA_LISTENERS: INTERNAL://:19092,EXTERNAL://:9094,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka-2:19092,EXTERNAL://localhost:9094
+
+  kafka-3:
+    <<: *kafka-common
+    container_name: kafka-3
+    ports: ["9096:9096"]
+    environment:
+      <<: *kafka-env
+      KAFKA_NODE_ID: 3
+      KAFKA_LISTENERS: INTERNAL://:19092,EXTERNAL://:9096,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka-3:19092,EXTERNAL://localhost:9096
+
+  kafka-ui:
+    image: kafbat/kafka-ui:latest
+    container_name: kafka-ui
+    ports: ["8090:8080"]
+    environment:
+      KAFKA_CLUSTERS_0_NAME: hotel-cluster
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka-1:19092,kafka-2:19092,kafka-3:19092
+      DYNAMIC_CONFIG_ENABLED: "true"
+    depends_on: [kafka-1, kafka-2, kafka-3]
+
+  # ------------------------------------------------------------------ booking-db: primary + streaming replica
+  booking-db:
+    image: postgres:16
+    container_name: booking-db
+    environment:
+      POSTGRES_DB: booking_db
+      POSTGRES_USER: booking
+      POSTGRES_PASSWORD: booking123
+    command:
+      - postgres
+      - -c
+      - wal_level=replica
+      - -c
+      - max_wal_senders=10
+      - -c
+      - wal_keep_size=256MB
+      - -c
+      - hot_standby=on
+    ports: ["5433:5432"]
+    volumes:
+      - booking-db-data:/var/lib/postgresql/data
+      - ./db/booking:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      <<: *pg-healthcheck
+      test: ["CMD-SHELL", "pg_isready -U booking -d booking_db"]
+
+  booking-db-replica:
+    image: postgres:16
+    container_name: booking-db-replica
+    user: postgres
+    environment:
+      PGDATA: /var/lib/postgresql/data
+      PGPASSWORD: replicator123
+    entrypoint: ["bash", "/replica-entrypoint.sh"]
+    ports: ["5437:5432"]
+    volumes:
+      - booking-db-replica-data:/var/lib/postgresql/data
+      - ./db/replica-entrypoint.sh:/replica-entrypoint.sh:ro
+    depends_on:
+      booking-db:
+        condition: service_healthy
+    healthcheck:
+      <<: *pg-healthcheck
+      test: ["CMD-SHELL", "pg_isready -U booking -d booking_db"]
+
+  # ------------------------------------------------------------------ other databases (database-per-service)
+  payment-db:
+    image: postgres:16
+    container_name: payment-db
+    environment:
+      POSTGRES_DB: payment_db
+      POSTGRES_USER: payment
+      POSTGRES_PASSWORD: payment123
+    ports: ["5434:5432"]
+    volumes:
+      - payment-db-data:/var/lib/postgresql/data
+      - ./db/payment:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      <<: *pg-healthcheck
+      test: ["CMD-SHELL", "pg_isready -U payment -d payment_db"]
+
+  room-db:
+    image: postgres:16
+    container_name: room-db
+    environment:
+      POSTGRES_DB: room_db
+      POSTGRES_USER: room
+      POSTGRES_PASSWORD: room123
+    ports: ["5435:5432"]
+    volumes:
+      - room-db-data:/var/lib/postgresql/data
+      - ./db/room:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      <<: *pg-healthcheck
+      test: ["CMD-SHELL", "pg_isready -U room -d room_db"]
+
+  notification-db:
+    image: postgres:16
+    container_name: notification-db
+    environment:
+      POSTGRES_DB: notification_db
+      POSTGRES_USER: notification
+      POSTGRES_PASSWORD: notification123
+    ports: ["5436:5432"]
+    volumes:
+      - notification-db-data:/var/lib/postgresql/data
+      - ./db/notification:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      <<: *pg-healthcheck
+      test: ["CMD-SHELL", "pg_isready -U notification -d notification_db"]
+
+  pgadmin:
+    image: dpage/pgadmin4
+    container_name: pgadmin
+    environment:
+      PGADMIN_DEFAULT_EMAIL: admin@admin.com
+      PGADMIN_DEFAULT_PASSWORD: admin123
+    ports: ["5050:80"]
+
+  # ------------------------------------------------------------------ application services (profile "apps")
+  booking-service:
+    profiles: ["apps"]
+    build: ./booking-service
+    container_name: booking-service
+    ports: ["8080:8080"]
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://booking-db:5432/booking_db
+      APP_REPLICA_URL: jdbc:postgresql://booking-db-replica:5432/booking_db
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka-1:19092,kafka-2:19092,kafka-3:19092
+    depends_on:
+      booking-db: { condition: service_healthy }
+      kafka-1: { condition: service_healthy }
+
+  payment-service:
+    profiles: ["apps"]
+    build: ./payment-service/payment-service
+    container_name: payment-service
+    ports: ["8081:8081"]
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://payment-db:5432/payment_db
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka-1:19092,kafka-2:19092,kafka-3:19092
+    depends_on:
+      payment-db: { condition: service_healthy }
+      kafka-1: { condition: service_healthy }
+
+  room-service:
+    profiles: ["apps"]
+    build: ./room-service/room-service
+    container_name: room-service
+    ports: ["8082:8082"]
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://room-db:5432/room_db
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka-1:19092,kafka-2:19092,kafka-3:19092
+    depends_on:
+      room-db: { condition: service_healthy }
+      kafka-1: { condition: service_healthy }
+
+  notification-service:
+    profiles: ["apps"]
+    build: ./notification/notification
+    container_name: notification-service
+    ports: ["8083:8083"]
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://notification-db:5432/notification_db
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka-1:19092,kafka-2:19092,kafka-3:19092
+    depends_on:
+      notification-db: { condition: service_healthy }
+      kafka-1: { condition: service_healthy }
+
+volumes:
+  booking-db-data:
+  booking-db-replica-data:
+  payment-db-data:
+  room-db-data:
+  notification-db-data:

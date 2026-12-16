@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Hotel Booking - Event-Driven</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;600;800&display=swap" rel="stylesheet">
+  <style>
+    :root{--bg:#eaf0f2;--ink:#14232b;--muted:#5b6b74;--card:#fff;--line:#d3dde2;--teal:#0e7c86;--amber:#b86e00;--green:#18794a;--red:#b3261e}
+    @media (prefers-color-scheme:dark){:root{--bg:#10191e;--ink:#e6eef1;--muted:#93a5ae;--card:#18242b;--line:#2b3b44;--teal:#4cc3cf;--amber:#f0b04a;--green:#5ccf93;--red:#ff8d84}}
+    *{box-sizing:border-box}
+    body{margin:0;background:var(--bg);color:var(--ink);font-family:Manrope,system-ui,sans-serif;line-height:1.5}
+    header{padding:36px 5vw 8px}
+    h1{margin:0;font-size:clamp(28px,4vw,44px);font-weight:800;letter-spacing:-.02em}
+    header p{margin:6px 0 0;color:var(--muted);max-width:70ch}
+    main{padding:20px 5vw 48px;display:grid;gap:20px}
+    .top{display:grid;grid-template-columns:minmax(280px,380px) 1fr;gap:20px}
+    @media(max-width:860px){.top{grid-template-columns:1fr}}
+    .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px}
+    h2{margin:0 0 14px;font-size:18px;font-weight:800}
+    h3{margin:18px 0 8px;font-size:15px;font-weight:800}
+    label{display:block;font-size:14px;font-weight:600;margin:12px 0 4px}
+    input,select{width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);font:inherit}
+    input:focus,select:focus,button:focus-visible{outline:3px solid var(--teal);outline-offset:1px}
+    .row{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+    button{margin-top:18px;width:100%;padding:12px;border:0;border-radius:8px;background:var(--teal);color:#fff;font:inherit;font-weight:800;cursor:pointer}
+    @media (prefers-color-scheme:dark){button{color:#08161a}}
+    button:disabled{opacity:.6;cursor:wait}
+    #msg{margin:12px 0 0;font-size:14px;min-height:20px}
+    .ok{color:var(--green)}.err{color:var(--red)}
+    .avail{margin:12px 0 0;font-size:13px;color:var(--muted)}
+    .avail b{color:var(--ink)}
+    .flow{display:flex;flex-wrap:wrap;gap:10px;margin:8px 0 0;padding:0;list-style:none}
+    .flow li{flex:1 1 130px;border:2px solid var(--line);border-radius:10px;padding:12px;color:var(--muted);transition:all .3s}
+    .flow li b{display:block;font-size:15px}
+    .flow li small{font-size:13px}
+    .flow li.done{border-color:var(--green);color:var(--ink);background:color-mix(in srgb,var(--green) 12%,transparent)}
+    .flow li.done b::before{content:"\2713  ";color:var(--green)}
+    .flow li.fail{border-color:var(--red);color:var(--ink);background:color-mix(in srgb,var(--red) 10%,transparent)}
+    .flow li.fail b::before{content:"\2715  ";color:var(--red)}
+    .reason{margin:12px 0 0;font-size:14px;color:var(--red)}
+    .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:20px}
+    @media(max-width:520px){.grid{grid-template-columns:1fr}}
+    .meta{margin:-8px 0 12px;color:var(--muted);font-size:13px}
+    .src{display:inline-block;margin-left:6px;padding:1px 8px;border-radius:99px;font-size:12px;font-weight:800;border:1px solid currentColor}
+    .src.replica{color:var(--teal)}.src.primary-fallback{color:var(--amber)}
+    .scroll{overflow-x:auto}
+    table{width:100%;border-collapse:collapse;font-size:14px}
+    th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
+    th{color:var(--muted);font-weight:600}
+    .b{display:inline-block;padding:2px 9px;border-radius:99px;font-size:12px;font-weight:800;border:1px solid currentColor}
+    .PENDING,.AWAITING_PAYMENT,.BookingCreated{color:var(--amber)}
+    .CONFIRMED,.COMPLETED,.RESERVED,.BookingConfirmed{color:var(--green)}
+    .REJECTED,.CANCELLED,.FAILED,.RELEASED,.BookingRejected,.BookingCancelled{color:var(--red)}
+    .empty{color:var(--muted);padding:10px 0}
+    td button{margin:0 4px 0 0;width:auto;padding:4px 12px;font-size:13px}
+    td button.no{background:var(--red)}
+    .kv{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+    .kv div{border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+    .kv small{display:block;color:var(--muted);font-size:12px}
+    .kv b{font-size:18px}
+  </style>
+</head>
+<body>
+<header>
+  <h1>Бронирование номера</h1>
+  <p>Бронь проходит через сагу из четырёх сервисов: booking → room → payment → booking → notification.
+     События идут через Kafka (3 брокера), запись в БД и событие сохраняются атомарно (transactional outbox).</p>
+</header>
+<main>
+  <div class="top">
+    <form class="card" id="f">
+      <h2>Новое бронирование</h2>
+      <label for="g">Имя гостя</label>
+      <input id="g" required placeholder="Например, Temirlan">
+      <label for="r">Тип номера</label>
+      <select id="r"><option>STANDARD</option><option>DELUXE</option><option>SUITE</option></select>
+      <div class="row">
+        <div><label for="i">Заезд</label><input id="i" type="date" required></div>
+        <div><label for="o">Выезд</label><input id="o" type="date" required></div>
+      </div>
+      <p class="avail" id="avail" role="status"></p>
+      <button id="btn" type="submit">Забронировать</button>
+      <p id="msg" role="status"></p>
+    </form>
+    <section class="card">
+      <h2 id="ft">Сага последнего бронирования</h2>
+      <ol class="flow" id="flow"></ol>
+      <p class="reason" id="reason"></p>
+      <h3>Репликация booking_db</h3>
+      <div class="kv" id="repl"></div>
+    </section>
+  </div>
+  <div class="grid">
+    <section class="card"><h2>booking-service <span class="src" id="srcB"></span></h2><p class="meta">booking_db (primary :5433, replica :5437), порт 8080. Таблица секционирована по дате заезда.</p><div class="scroll" id="t1"></div></section>
+    <section class="card"><h2>payment-service</h2><p class="meta">payment_db, порт 8081</p><div class="scroll" id="t2"></div></section>
+    <section class="card"><h2>room-service</h2><p class="meta">room_db, порт 8082</p><div class="scroll" id="t3"></div></section>
+    <section class="card"><h2>notification-service</h2><p class="meta">notification_db, порт 8083</p><div class="scroll" id="t4"></div></section>
+  </div>
+</main>
+<script>
+  const API = {b:"http://localhost:8080/api/bookings", c:"http://localhost:8080/api/cluster/replication",
+    p:"http://localhost:8081/api/payments", r:"http://localhost:8082/api", n:"http://localhost:8083/api/notifications"};
+  const $ = id => document.getElementById(id);
+  const day = n => { const d = new Date(); d.setDate(d.getDate()+n); return d.toISOString().slice(0,10); };
+  $("i").value = day(1);
+  $("o").value = day(3);
+
+  function table(el, rows, cols){
+    el.textContent = "";
+    if(!rows.length){ const p=document.createElement("p"); p.className="empty"; p.textContent="Пока нет записей"; el.append(p); return; }
+    const t=document.createElement("table"), h=t.createTHead().insertRow();
+    cols.forEach(c=>{const th=document.createElement("th"); th.textContent=c==="actions"?"":c; h.append(th);});
+    const tb=t.createTBody();
+    rows.slice().sort((a,b)=>b.id-a.id).forEach(r=>{
+      const tr=tb.insertRow();
+      cols.forEach(c=>{
+        const td=tr.insertCell(), v=r[c];
+        if(c==="status"||c==="type"){const s=document.createElement("span"); s.className="b "+v; s.textContent=v; td.append(s);}
+        else if(c==="actions"){
+          if(r.status==="PENDING"){
+            const ok=document.createElement("button"); ok.textContent="Оплатить"; ok.onclick=()=>act(r.id,"pay",ok);
+            const no=document.createElement("button"); no.textContent="Отказ карты"; no.className="no"; no.onclick=()=>act(r.id,"fail",no);
+            td.append(ok,no);
+          }
+        }
+        else td.textContent = v ?? "";
+      });
+    });
+    el.append(t);
+  }
+  async function act(id,action,bt){
+    bt.disabled=true;
+    try{ await fetch(API.p+"/"+id+"/"+action,{method:"POST"}); }catch(e){}
+    refresh();
+  }
+  async function get(u){ try{ const r=await fetch(u); return r.ok ? {data:await r.json(), src:r.headers.get("X-Data-Source")} : {data:null}; }catch(e){ return {data:null}; } }
+
+  async function availability(){
+    const a=$("avail");
+    if(!$("i").value||!$("o").value||$("o").value<=$("i").value){ a.textContent=""; return; }
+    const {data}=await get(API.r+"/rooms/availability?checkIn="+$("i").value+"&checkOut="+$("o").value);
+    if(!data){ a.textContent="room-service не отвечает"; return; }
+    a.textContent="Свободно на эти даты: ";
+    data.forEach((x,k)=>{ const b=document.createElement("b"); b.textContent=x.roomType+" "+x.freeRooms+"/"+x.totalRooms; a.append(b, k<data.length-1?" · ":""); });
+  }
+
+  function cluster(c){
+    const el=$("repl"); el.textContent="";
+    if(!c){ el.textContent="booking-service не отвечает"; return; }
+    const rep=(c.replicas||[])[0];
+    [["Записей на primary", c.primaryBookings ?? "—"],
+     ["Записей на replica", c.replicaError ? "недоступна" : (c.replicaBookings ?? "—")],
+     ["Состояние", rep ? rep.state+" / "+rep.syncState : "реплика не подключена"],
+     ["Лаг репликации", rep ? (rep.replayLagSeconds*1000).toFixed(1)+" мс" : "—"],
+     ["WAL LSN primary", c.primaryWalLsn ?? "—"],
+     ["WAL LSN replica", c.replicaReplayLsn ?? "—"]].forEach(([k,v])=>{
+      const d=document.createElement("div"), s=document.createElement("small"), b=document.createElement("b");
+      s.textContent=k; b.textContent=v; d.append(s,b); el.append(d);
+    });
+  }
+
+  async function refresh(){
+    const [b,p,r,n,c] = await Promise.all([get(API.b),get(API.p),get(API.r+"/reservations"),get(API.n),get(API.c)]);
+    const B=b.data||[], P=p.data||[], R=r.data||[], N=n.data||[];
+    $("srcB").textContent = b.src ? "читается с: "+b.src : ""; $("srcB").className="src "+(b.src||"");
+    table(t1, B, ["id","guestName","roomType","checkIn","checkOut","status","roomNumber","totalAmount","partition"]);
+    table(t2, P, ["id","bookingId","guestName","roomNumber","amount","status","actions"]);
+    table(t3, R, ["id","bookingId","roomNumber","roomType","checkIn","checkOut","status"]);
+    table(t4, N, ["id","bookingId","type","message"]);
+    cluster(c.data);
+
+    const last = B.reduce((m,x)=>x.id>(m?m.id:0)?x:m,null);
+    const flow=$("flow"); flow.textContent=""; $("reason").textContent="";
+    if(!last){ flow.innerHTML='<li><b>Нет бронирований</b><small>Создайте первое слева</small></li>'; return; }
+    $("ft").textContent = "Сага бронирования #"+last.id+" ("+last.guestName+")";
+    const res=R.find(x=>x.bookingId===last.id), pay=P.find(x=>x.bookingId===last.id);
+    const notes=N.filter(x=>x.bookingId===last.id && x.type!=="BookingCreated");
+    const st=last.status;
+    const steps=[
+      ["Бронь сохранена","booking-service", "done"],
+      ["Номер зарезервирован","room-service", st==="REJECTED"?"fail": res?"done":""],
+      ["Оплата","payment-service", pay&&pay.status==="FAILED"?"fail": pay&&pay.status==="COMPLETED"?"done":""],
+      ["Бронь подтверждена","booking-service", st==="CONFIRMED"?"done": (st==="REJECTED"||st==="CANCELLED")?"fail":""],
+      ["Гость уведомлён","notification-service", notes.length?"done":""]];
+    if(res && res.status==="RELEASED") steps.splice(4,0,["Номер освобождён (компенсация)","room-service","done"]);
+    steps.forEach(([a,s,cls])=>{
+      const li=document.createElement("li"); if(cls) li.className=cls;
+      const bb=document.createElement("b"); bb.textContent=a;
+      const sm=document.createElement("small"); sm.textContent=s;
+      li.append(bb,sm); flow.append(li);
+    });
+    if(last.failureReason) $("reason").textContent="Причина: "+last.failureReason;
+  }
+
+  $("f").addEventListener("submit", async e=>{
+    e.preventDefault();
+    const btn=$("btn"), msg=$("msg");
+    btn.disabled=true; msg.className=""; msg.textContent="Отправляем...";
+    try{
+      const res=await fetch(API.b,{method:"POST",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({guestName:$("g").value.trim(),roomType:$("r").value,checkIn:$("i").value,checkOut:$("o").value})});
+      const data=await res.json();
+      if(res.ok){ msg.className="ok"; msg.textContent="Бронь #"+data.id+" создана (PENDING). Когда номер зарезервируется, в payment-service появится кнопка «Оплатить»."; $("g").value=""; refresh(); }
+      else { msg.className="err"; msg.textContent=data.error||data.message||"Не удалось создать бронь."; }
+    }catch(err){ msg.className="err"; msg.textContent="booking-service не отвечает. Запустите его на порту 8080."; }
+    btn.disabled=false;
+  });
+  ["i","o"].forEach(id=>$(id).addEventListener("change", availability));
+  availability();
+  refresh(); setInterval(refresh, 2000); setInterval(availability, 4000);
+</script>
+</body>
+</html>
